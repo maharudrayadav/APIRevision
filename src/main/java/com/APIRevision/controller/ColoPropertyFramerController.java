@@ -26,11 +26,7 @@ public class ColoPropertyFramerController {
 
     private WebDriver driver;
 
-    @PostConstruct
-    public void setupDriver() {
-        WebDriverManager.chromedriver().setup();
-        driver = buildDriver();
-    }
+
 
     @PreDestroy
     public void teardown() {
@@ -185,4 +181,18 @@ public class ColoPropertyFramerController {
 
         return new ChromeDriver(options);
     }
+    @PostConstruct
+    public void setupDriver() {
+        System.out.println("Controller initialized");
+    }
+    private WebDriver getDriver() {
+
+        if (driver == null) {
+            WebDriverManager.chromedriver().setup();
+            driver = buildDriver();
+        }
+
+        return driver;
+    }
+
 }
