@@ -8,6 +8,7 @@ import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
 
 import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import java.io.File;
 import java.nio.file.Files;
 import java.time.Duration;
@@ -18,26 +19,33 @@ import java.util.Base64;
 @CrossOrigin(origins = "*")
 public class ColoPropertyFramerController {
 
-    private static final String COLO_BASE_URL  = "https://www.coloproperty.com/framer/";
-    private static final String COLO_ORIGIN    = "https://www.coloproperty.com";
+    private static final String COLO_BASE_URL = "https://www.coloproperty.com/framer/";
+    private static final String COLO_ORIGIN   = "https://www.coloproperty.com";
+
+    // ── Single reusable driver (created once, not per request) ───────────────
+    private WebDriver driver;
 
     @PostConstruct
     public void setupDriver() {
         WebDriverManager.chromedriver().setup();
+        driver = buildDriver(); // Create driver ONCE at startup
     }
 
-    // ── 1. Full rendered HTML with all assets fixed ───────────────────────────
+    @PreDestroy
+    public void teardown() {
+        if (driver != null) {
+            driver.quit(); // Clean up on shutdown
+        }
+    }
+
+    // ── 1. Full rendered HTML ─────────────────────────────────────────────────
     @GetMapping("/{id}")
-    public ResponseEntity<String> getFrameHtml(@PathVariable int id) {
-        WebDriver driver = buildDriver();
+    public synchronized ResponseEntity<String> getFrameHtml(@PathVariable int id) {
         try {
             driver.get(COLO_BASE_URL + id);
             waitForLoad(driver);
 
-            String pageSource = driver.getPageSource();
-
-            // Inject <base> tag so all relative URLs (CSS, JS, images) resolve correctly
-            String fixed = injectBaseTag(pageSource, COLO_ORIGIN);
+            String fixed = injectBaseTag(driver.getPageSource(), COLO_ORIGIN);
 
             return ResponseEntity.ok()
                     .header(HttpHeaders.CONTENT_TYPE, "text/html; charset=UTF-8")
@@ -46,15 +54,16 @@ public class ColoPropertyFramerController {
                     .body(fixed);
 
         } catch (Exception ex) {
+            // Driver crashed — recreate it
+            recreateDriver();
             return errorResponse(id, ex.getMessage());
-        } finally {
-            driver.quit();
         }
     }
 
-    // ── 2. Full-screen iframe pointing to our own /api/framer/{id} ────────────
+    // ── 2. Full-screen iframe ─────────────────────────────────────────────────
     @GetMapping("/{id}/iframe")
     public ResponseEntity<String> getFrameIframe(@PathVariable int id) {
+        // Iframe is just HTML — no browser needed, instant response
         String internalUrl = "/api/framer/" + id;
         String html = """
             <!DOCTYPE html>
@@ -91,8 +100,7 @@ public class ColoPropertyFramerController {
 
     // ── 3. Screenshot as base64 PNG ───────────────────────────────────────────
     @GetMapping("/{id}/screenshot")
-    public ResponseEntity<String> getFrameScreenshot(@PathVariable int id) {
-        WebDriver driver = buildDriver();
+    public synchronized ResponseEntity<String> getFrameScreenshot(@PathVariable int id) {
         try {
             driver.get(COLO_BASE_URL + id);
             waitForLoad(driver);
@@ -125,43 +133,38 @@ public class ColoPropertyFramerController {
                     .body(html);
 
         } catch (Exception ex) {
+            recreateDriver();
             return errorResponse(id, ex.getMessage());
-        } finally {
-            driver.quit();
         }
     }
 
     // ─────────────────────────────────────────────────────────────────────────
-    // Inject <base href> right after <head> so all relative assets resolve
+    // Inject <base href> so all relative assets resolve from ColoProperty
     // ─────────────────────────────────────────────────────────────────────────
     private String injectBaseTag(String html, String baseUrl) {
         String baseTag = "<base href=\"" + baseUrl + "/\" target=\"_self\">";
-
-        // Try injecting after <head>
         if (html.contains("<head>")) {
             return html.replace("<head>", "<head>" + baseTag);
         }
-        // Try after <head ...> with attributes
         if (html.toLowerCase().contains("<head")) {
             return html.replaceFirst("(?i)<head[^>]*>", "$0" + baseTag);
         }
-        // Fallback: prepend base tag
         return baseTag + html;
     }
 
     // ─────────────────────────────────────────────────────────────────────────
-    // Shared: wait for full page load + JS render
+    // Wait for page load — reduced sleep from 3000ms to 1000ms
     // ─────────────────────────────────────────────────────────────────────────
     private void waitForLoad(WebDriver driver) throws InterruptedException {
         new WebDriverWait(driver, Duration.ofSeconds(15))
                 .until(d -> ((JavascriptExecutor) d)
                         .executeScript("return document.readyState")
                         .equals("complete"));
-        Thread.sleep(3000); // Wait for dynamic JS content to render
+        Thread.sleep(1000); // Reduced from 3000ms → 1000ms
     }
 
     // ─────────────────────────────────────────────────────────────────────────
-    // Shared: build headless Chrome — mimics real browser
+    // Build headless Chrome
     // ─────────────────────────────────────────────────────────────────────────
     private WebDriver buildDriver() {
         ChromeOptions options = new ChromeOptions();
@@ -172,7 +175,8 @@ public class ColoPropertyFramerController {
         options.addArguments("--window-size=1920,1080");
         options.addArguments("--disable-blink-features=AutomationControlled");
         options.addArguments("--remote-allow-origins=*");
-        options.addArguments("--enable-cookies");
+        options.addArguments("--disable-extensions");
+        options.addArguments("--single-process");
         options.addArguments("--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
                 "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
         options.setExperimentalOption("excludeSwitches", new String[]{"enable-automation"});
@@ -180,7 +184,17 @@ public class ColoPropertyFramerController {
     }
 
     // ─────────────────────────────────────────────────────────────────────────
-    // Shared: error HTML page
+    // Recreate driver if it crashes
+    // ─────────────────────────────────────────────────────────────────────────
+    private void recreateDriver() {
+        try {
+            if (driver != null) driver.quit();
+        } catch (Exception ignored) {}
+        driver = buildDriver();
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Error HTML page
     // ─────────────────────────────────────────────────────────────────────────
     private ResponseEntity<String> errorResponse(int frameId, String message) {
         String html = """
