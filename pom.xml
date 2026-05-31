@@ -39,9 +39,9 @@
 
         <!-- Use latest Selenium which handles Chrome 148 -->
         <dependency>
-            <groupId>org.seleniumhq.selenium</groupId>
-            <artifactId>selenium-java</artifactId>
-            <version>4.27.0</version>
+            <groupId>com.microsoft.playwright</groupId>
+            <artifactId>playwright</artifactId>
+            <version>1.44.0</version>
         </dependency>
 
         <!-- Auto ChromeDriver -->
